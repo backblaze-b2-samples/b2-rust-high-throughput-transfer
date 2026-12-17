@@ -1,0 +1,2 @@
+Synthetic layer shard C.
+normalization = [0.88, 0.93, 1.01, 1.04, 1.12]

@@ -1,0 +1,2 @@
+Synthetic layer shard A.
+attention = [0.17, -0.42, 0.63]

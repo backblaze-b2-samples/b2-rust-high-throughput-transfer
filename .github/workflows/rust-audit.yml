@@ -1,0 +1,35 @@
+name: rust-audit
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  rust-audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Audit Cargo.lock with RustSec
+        shell: bash
+        run: |
+          work="$(mktemp -d)"
+          trap 'rm -rf "$work"' EXIT
+          archive="cargo-audit-x86_64-unknown-linux-gnu-v0.23.0"
+          curl --fail --silent --show-error --location --retry 3 \
+            "https://github.com/rustsec/rustsec/releases/download/cargo-audit/v0.23.0/$archive.tgz" \
+            --output "$work/cargo-audit.tgz"
+          printf '%s  %s\n' b77993532b253fcbf550996d7716465ec3d734d4e74e7f87bfb65a19add0fb59 \
+            "$work/cargo-audit.tgz" | sha256sum --check
+          tar -xzf "$work/cargo-audit.tgz" -C "$work" "$archive/cargo-audit"
+          mkdir -p .local
+          if ! CARGO_HOME="$work/cargo" "$work/$archive/cargo-audit" audit --json \
+            --db "$work/database" > .local/dep-audit.json 2> "$work/diagnostics"; then
+            echo 'RustSec audit returned a vulnerability or could not complete.'
+            exit 1
+          fi
+          jq -e '(.vulnerabilities.count == 0) and (.database["last-commit"] | type == "string")' \
+            .local/dep-audit.json > /dev/null

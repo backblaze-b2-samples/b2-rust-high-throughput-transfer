@@ -1,0 +1,1 @@
+Synthetic model weights for testing the Backblaze B2 transfer sample.

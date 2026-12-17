@@ -1,0 +1,25 @@
+[package]
+name = "b2-weight-transfer"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.89"
+license = "MIT"
+description = "Stage verified model weights with parallel Backblaze B2 transfers"
+
+[dependencies]
+clap = { version = "4.6", features = ["derive"] }
+backblaze = { version = "=0.1.1", features = ["unstable-data-plane"] }
+bytes = "1"
+dotenvy = "0.15.7"
+futures-util = "0.3"
+libc = "0.2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha1 = "0.10.6"
+sha2 = "0.10.9"
+tempfile = "3"
+tokio = { version = "1", features = ["fs", "io-util", "macros", "rt-multi-thread", "time"] }
+
+[dev-dependencies]
+backblaze = { version = "=0.1.1", features = ["simulator"] }
+http = "1"
