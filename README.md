@@ -37,7 +37,7 @@ Use it to publish a fixed model version and stage its shards onto a Linux or mac
 
 ## Limits
 
-The sample transfers nonempty regular files with distinct names and at most 10,000 parts or ranges each. It limits materialized payload buffers by reducing effective concurrency to fit `--memory-mib` and checks peak process RSS. Test the budget on the target host. The destination needs room for the assembled shard and its completed range files during verification, in addition to previously staged shards.
+The sample accepts up to 256 nonempty regular shards with at most 10,000 parts or ranges each. Shard basenames must be distinct regardless of case. Use 1 to 96 ASCII letters, digits, hyphens, underscores or periods, starting with a letter or digit. `manifest.json` and `transfer-reports` are reserved. The memory budget reduces effective concurrency and the sample checks peak process RSS. Test the budget on the target host. Allow disk space for the assembled shard and its range files during verification, plus previously staged shards.
 
 Treat published model versions as immutable and use one publisher per prefix, model and version. Use a new version for changed weights. For a resumed upload, keep the source files and chunk size unchanged. For a resumed pull, keep the destination, manifest and chunk size unchanged.
 

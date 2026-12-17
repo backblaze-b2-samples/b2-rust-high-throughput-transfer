@@ -29,7 +29,19 @@ Repeat an interrupted push with the same files, prefix, version, chunk size and 
 
 ## Measurements
 
-The automatic receive ceiling is the faster of two parallel downloads into a discard sink, using at most 256 MiB from the largest shard in each probe. Both use the same B2 path and range settings as the staged pull. Set `--ceiling-mbps` to use an independently measured rate from the target node instead.
+The default receive reference is the faster of two parallel downloads into a discard sink, using at most 256 MiB from the largest shard in each probe. Both use the same B2 path and range settings as the staged pull. To compare against the node's measured network capacity, measure download throughput separately on the staging node and pass the rate in Mbit/s with `--ceiling-mbps`. A capacity test can use a different route from the B2 path.
+
+On macOS, `-u` runs the built-in network capacity tool in download-only mode. `-M` bounds the runtime in seconds. Record the download capacity in Mbit/s.
+
+```bash
+networkQuality -u -M 20
+```
+
+Set `MEASURED_RECEIVE_MBPS` to that measured number. The live test uses this rate for the resumed pull and checks the denominator and percentage in the report it reads back from B2. Omit the override to use the automatic B2 reference.
+
+```bash
+TRANSFER_TEST_CEILING_MBPS="$MEASURED_RECEIVE_MBPS" make test PREFIX="$B2_SAMPLE_ROOT"
+```
 
 Pull throughput counts new range bytes over the elapsed range staging time, including the disk checkpoint writes. The percentage divides that rate by the receive ceiling. A short or resumed transfer can exceed the earlier probe if conditions change. Cold-start time runs from the staging pull's manifest read through local verification and assembly. Authorization, receive probes and report upload sit outside that interval. Push throughput uses bytes in newly completed files over the push, including hashing. It is an effective completion rate when the SDK reuses earlier parts.
 

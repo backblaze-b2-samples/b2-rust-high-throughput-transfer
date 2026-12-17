@@ -72,17 +72,9 @@ async fn test_client() -> (Client, BucketName, backblaze::types::BucketId) {
     (client, name, bucket.bucket_id)
 }
 
-#[test]
-fn live_test_reports_malformed_dotenv_without_its_value() {
-    let working = tempfile::tempdir().expect("create a configuration fixture directory");
-    fs::create_dir(working.path().join(".local")).unwrap();
-    let marker = "synthetic-config-parse-marker";
-    fs::write(
-        working.path().join(".env"),
-        format!("B2_APPLICATION_KEY=\"{marker}\n"),
-    )
-    .unwrap();
-    let output = Command::new(env::current_exe().unwrap())
+fn live_test_command(directory: &Path) -> Command {
+    let mut command = Command::new(env::current_exe().unwrap());
+    command
         .args([
             "--ignored",
             "--exact",
@@ -95,7 +87,21 @@ fn live_test_reports_malformed_dotenv_without_its_value() {
             "b2-rust-high-throughput-transfer/config-negative/",
         )
         .env("TRANSFER_TEST_MIB", "256")
-        .current_dir(working.path())
+        .current_dir(directory);
+    command
+}
+
+#[test]
+fn live_test_reports_malformed_dotenv_without_its_value() {
+    let working = tempfile::tempdir().expect("create a configuration fixture directory");
+    fs::create_dir(working.path().join(".local")).unwrap();
+    let marker = "synthetic-config-parse-marker";
+    fs::write(
+        working.path().join(".env"),
+        format!("B2_APPLICATION_KEY=\"{marker}\n"),
+    )
+    .unwrap();
+    let output = live_test_command(working.path())
         .output()
         .expect("run the live verifier with the malformed fixture");
     let stdout = String::from_utf8_lossy(&output.stdout);
@@ -106,6 +112,27 @@ fn live_test_reports_malformed_dotenv_without_its_value() {
         "the live verifier disclosed a configuration value"
     );
     assert!(stderr.contains("Fix the syntax of the test .env using .env.example"));
+}
+
+#[test]
+fn live_test_rejects_an_invalid_measured_ceiling_before_authorization() {
+    let working = tempfile::tempdir().expect("create a configuration fixture directory");
+    fs::write(
+        working.path().join(".env"),
+        "B2_APPLICATION_KEY=\"invalid\n",
+    )
+    .unwrap();
+    let output = live_test_command(working.path())
+        .env("TRANSFER_TEST_CEILING_MBPS", "0")
+        .output()
+        .expect("run the live verifier with an invalid measured ceiling");
+    assert_eq!(output.status.code(), Some(101));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr
+            .contains("Set TRANSFER_TEST_CEILING_MBPS to a finite, positive measured receive rate"),
+        "the live verifier did not reject a zero measured ceiling before reading credentials"
+    );
 }
 
 async fn read_object(client: &Client, bucket: &BucketName, key: &str, max: u64) -> Vec<u8> {
@@ -424,6 +451,15 @@ fn completed_ranges(destination: &Path) -> u64 {
 #[ignore = "uploads and downloads a generated file against real B2"]
 async fn live_interrupted_transfers_resume_within_memory_budget() {
     let prefix = test_root();
+    let measured_ceiling = env::var_os("TRANSFER_TEST_CEILING_MBPS").map(|value| {
+        let invalid = "Set TRANSFER_TEST_CEILING_MBPS to a finite, positive measured receive rate";
+        let rate = value
+            .to_str()
+            .and_then(|text| text.parse().ok())
+            .expect(invalid);
+        checked(b2_weight_transfer::validate_ceiling(rate), invalid);
+        rate
+    });
     let mib: u64 = env::var("TRANSFER_TEST_MIB")
         .map(|value| value.parse().expect("TRANSFER_TEST_MIB must be in MiB"))
         .unwrap_or(2048);
@@ -451,7 +487,7 @@ async fn live_interrupted_transfers_resume_within_memory_budget() {
             .arg(&source);
         push
     };
-    let pull = || {
+    let pull = |ceiling: Option<f64>| {
         let mut pull = command();
         pull.args([
             "pull",
@@ -464,6 +500,9 @@ async fn live_interrupted_transfers_resume_within_memory_budget() {
             "--destination",
         ])
         .arg(&destination);
+        if let Some(ceiling) = ceiling {
+            pull.arg("--ceiling-mbps").arg(ceiling.to_string());
+        }
         pull
     };
 
@@ -502,7 +541,7 @@ async fn live_interrupted_transfers_resume_within_memory_budget() {
     assert_eq!(finished.content_length, bytes);
     println!("Resumed push finished the original multipart session");
 
-    let mut first_pull = Running::start(pull().args(["--ceiling-mbps", "50"]));
+    let mut first_pull = Running::start(&mut pull(Some(measured_ceiling.unwrap_or(50.0))));
     let started = Instant::now();
     loop {
         let count = completed_ranges(&destination);
@@ -527,7 +566,7 @@ async fn live_interrupted_transfers_resume_within_memory_budget() {
     assert!(current(&client, &bucket_id, &report_key).await.is_none());
     let reused = completed_ranges(&destination);
     println!("Interrupted pull with {reused} of {expected_parts} completed local ranges");
-    Running::start(&mut pull()).finish().await;
+    Running::start(&mut pull(measured_ceiling)).finish().await;
     let digest = compare_round_trip(&source, &destination.join("weights.bin"), bytes);
     let manifest: Value = serde_json::from_reader(BufReader::new(
         read_object(&client, &bucket, &manifest_key, 65_536)
@@ -546,6 +585,12 @@ async fn live_interrupted_transfers_resume_within_memory_budget() {
     assert!(peak <= budget);
     let rate = report["throughput_mbps"].as_f64().unwrap();
     let ceiling = report["ceiling_mbps"].as_f64().unwrap();
+    if let Some(expected) = measured_ceiling {
+        assert!(
+            (ceiling - expected).abs() <= expected * (2.0 * f64::EPSILON),
+            "the B2 report changed the independently measured receive rate"
+        );
+    }
     let percentage = report["ceiling_percentage"].as_f64().unwrap();
     assert!((rate / ceiling * 100.0 - percentage).abs() < 0.001 && rate > 0.0);
     let cold_start = report["cold_start_seconds"].as_f64().unwrap();
