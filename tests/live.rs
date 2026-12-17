@@ -40,8 +40,10 @@ fn test_root() -> String {
 async fn test_client() -> (Client, BucketName, backblaze::types::BucketId) {
     let file: HashMap<_, _> = dotenvy::from_path_iter(".env")
         .map(|iter| {
-            iter.collect::<Result<_, _>>()
-                .expect("read the seeded configuration")
+            checked(
+                iter.collect::<Result<_, _>>(),
+                "Fix the syntax of the test .env using .env.example",
+            )
         })
         .unwrap_or_default();
     let config = |name| {
@@ -68,6 +70,42 @@ async fn test_client() -> (Client, BucketName, backblaze::types::BucketId) {
         "could not resolve the test bucket",
     );
     (client, name, bucket.bucket_id)
+}
+
+#[test]
+fn live_test_reports_malformed_dotenv_without_its_value() {
+    let working = tempfile::tempdir().expect("create a configuration fixture directory");
+    fs::create_dir(working.path().join(".local")).unwrap();
+    let marker = "synthetic-config-parse-marker";
+    fs::write(
+        working.path().join(".env"),
+        format!("B2_APPLICATION_KEY=\"{marker}\n"),
+    )
+    .unwrap();
+    let output = Command::new(env::current_exe().unwrap())
+        .args([
+            "--ignored",
+            "--exact",
+            "live_interrupted_transfers_resume_within_memory_budget",
+            "--nocapture",
+        ])
+        .env_clear()
+        .env(
+            "TRANSFER_TEST_PREFIX",
+            "b2-rust-high-throughput-transfer/config-negative/",
+        )
+        .env("TRANSFER_TEST_MIB", "256")
+        .current_dir(working.path())
+        .output()
+        .expect("run the live verifier with the malformed fixture");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(101));
+    assert!(
+        !stdout.contains(marker) && !stderr.contains(marker),
+        "the live verifier disclosed a configuration value"
+    );
+    assert!(stderr.contains("Fix the syntax of the test .env using .env.example"));
 }
 
 async fn read_object(client: &Client, bucket: &BucketName, key: &str, max: u64) -> Vec<u8> {
@@ -392,13 +430,13 @@ async fn live_interrupted_transfers_resume_within_memory_budget() {
     assert!((256..=8192).contains(&mib) && mib.is_multiple_of(CHUNK_MIB));
     let expected_parts = mib / CHUNK_MIB;
     let bytes = mib * MIB;
+    let (client, bucket, bucket_id) = test_client().await;
     let work = tempfile::tempdir_in(".local").expect("create local verification directory");
     let source = work.path().join("weights.bin");
     let destination = work.path().join("staged");
     println!("Generating {bytes} bytes in {expected_parts} upload parts for {prefix}");
     generate(&source, mib);
 
-    let (client, bucket, bucket_id) = test_client().await;
     let weight_key = format!("{prefix}weights/resume/v1/weights.bin");
     let manifest_key = format!("{prefix}weights/resume/v1/manifest.json");
     let report_key = format!("{prefix}weights/resume/v1/transfer-reports/test-node.json");
