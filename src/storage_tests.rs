@@ -124,6 +124,38 @@ async fn native_requests_use_the_sample_user_agent() {
 }
 
 #[tokio::test]
+async fn demo_cleanup_preserves_ordinary_weight_manifest_and_report() {
+    let (transfer, _) = simulated_transfer().await;
+    let work = tempfile::tempdir().unwrap();
+    let source = work.path().join("weight.bin");
+    fs::write(&source, b"ordinary weight at the demo model path").unwrap();
+    transfer.push(&[source]).await.unwrap();
+    transfer
+        .pull(&work.path().join("staged"), "local", 50.0)
+        .await
+        .unwrap();
+
+    let mut expected = Vec::new();
+    for name in ["weight.bin", MANIFEST_NAME, "transfer-reports/local.json"] {
+        let key = transfer.key(name);
+        let original = transfer.current(&key).await.unwrap().unwrap();
+        expected.push((key, original.file_id));
+    }
+
+    transfer.clean_demo().await.unwrap();
+    for (key, original) in expected {
+        assert!(
+            transfer
+                .current(&key)
+                .await
+                .unwrap()
+                .is_some_and(|version| version.file_id == original),
+            "demo cleanup did not preserve the ordinary version of {key}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn a_manifest_cannot_write_outside_the_staging_directory() {
     let (transfer, _) = simulated_transfer().await;
     let work = tempfile::tempdir().unwrap();
@@ -137,7 +169,11 @@ async fn a_manifest_cannot_write_outside_the_staging_directory() {
         }],
     };
     transfer
-        .upload_json(&transfer.key(MANIFEST_NAME), &unsafe_manifest)
+        .upload_json(
+            &transfer.key(MANIFEST_NAME),
+            &unsafe_manifest,
+            Default::default(),
+        )
         .await
         .unwrap();
     let result = transfer
@@ -185,7 +221,7 @@ async fn a_corrupt_weight_does_not_become_ready() {
         }],
     };
     transfer
-        .upload_json(&transfer.key(MANIFEST_NAME), &manifest)
+        .upload_json(&transfer.key(MANIFEST_NAME), &manifest, Default::default())
         .await
         .unwrap();
     let destination = work.path().join("staged");

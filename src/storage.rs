@@ -27,7 +27,7 @@ mod tests;
 const USER_AGENT: &str = "b2ai-rust-high-throughput-transfer";
 const MAX_FILES: usize = 256;
 const MAX_MANIFEST_BYTES: u64 = 1024 * 1024;
-const ROOT_METADATA: &str = "weight_transfer_root";
+const DEMO_ROOT_METADATA: &str = "weight_transfer_demo_root";
 const SHA256_METADATA: &str = "sha256";
 
 #[derive(Debug)]
@@ -249,20 +249,31 @@ impl Transfer {
         Ok(manifest)
     }
 
-    pub(crate) async fn upload_json(&self, key: &str, value: &impl Serialize) -> Result<()> {
+    pub(crate) fn demo_upload_options(&self) -> UploadOptions {
+        UploadOptions::default().with_file_info(DEMO_ROOT_METADATA, self.layout.root())
+    }
+
+    pub(crate) async fn upload_json(
+        &self,
+        key: &str,
+        value: &impl Serialize,
+        options: UploadOptions,
+    ) -> Result<()> {
         let bytes = serde_json::to_vec_pretty(value)
             .map_err(|_| TransferError::local("Could not encode transfer JSON"))?;
-        let options = UploadOptions::default()
-            .with_content_type("application/json")
-            .with_file_info(ROOT_METADATA, self.layout.root());
         self.files
-            .upload(&self.bucket_id, key, Bytes::from(bytes), options)
+            .upload(
+                &self.bucket_id,
+                key,
+                Bytes::from(bytes),
+                options.with_content_type("application/json"),
+            )
             .await
             .map_err(|error| self.sdk_error("JSON upload", error))?;
         Ok(())
     }
 
-    /// Remove only the three keys owned by a successful demo under this root.
+    /// Remove versions uploaded by demo from the three known demo keys under this root.
     pub async fn clean_demo(&self) -> Result<()> {
         if self.layout.weights() != format!("{}weights/demo/v1/", self.layout.root()) {
             return Err(TransferError::input(
@@ -285,7 +296,10 @@ impl Transfer {
             {
                 if let FileEntry::File(version) = entry
                     && version.file_name == key
-                    && version.file_info.get(ROOT_METADATA).map(String::as_str)
+                    && version
+                        .file_info
+                        .get(DEMO_ROOT_METADATA)
+                        .map(String::as_str)
                         == Some(self.layout.root())
                 {
                     versions.push(version.file_id);
@@ -303,6 +317,15 @@ impl Transfer {
     }
 
     pub async fn push(&self, paths: &[PathBuf]) -> Result<Manifest> {
+        self.push_with_options(paths, UploadOptions::default())
+            .await
+    }
+
+    pub(crate) async fn push_with_options(
+        &self,
+        paths: &[PathBuf],
+        upload_defaults: UploadOptions,
+    ) -> Result<Manifest> {
         let mut names = HashSet::new();
         let mut sources = Vec::new();
         if paths.is_empty() || paths.len() > MAX_FILES {
@@ -390,12 +413,12 @@ impl Transfer {
                 self.limits.workers()
             );
             let last_report = AtomicU64::new(0);
-            let options = UploadOptions::default()
+            let options = upload_defaults
+                .clone()
                 .with_part_size(self.limits.chunk_bytes())
                 .with_concurrency(self.limits.workers())
                 .with_whole_file_sha1(sha1)
                 .with_resume(true)
-                .with_file_info(ROOT_METADATA, self.layout.root())
                 .with_file_info(SHA256_METADATA, &entry.sha256)
                 .with_progress(move |done, total| {
                     let Some(total) = total else { return };
@@ -432,7 +455,8 @@ impl Transfer {
         }
         let peak = self.limits.check_memory()?;
         if self.current(&manifest_key).await?.is_none() {
-            self.upload_json(&manifest_key, &manifest).await?;
+            self.upload_json(&manifest_key, &manifest, upload_defaults)
+                .await?;
         }
         println!(
             "Published {manifest_key} with {} file(s)",

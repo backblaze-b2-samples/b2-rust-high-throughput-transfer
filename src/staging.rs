@@ -6,9 +6,12 @@ use std::{
     time::{Duration, Instant},
 };
 
-use backblaze::files::{
-    FileVersion,
-    download::{DownloadOptions, DownloadReader},
+use backblaze::{
+    UploadOptions,
+    files::{
+        FileVersion,
+        download::{DownloadOptions, DownloadReader},
+    },
 };
 use futures_util::{StreamExt, stream};
 use serde::{Deserialize, Serialize};
@@ -59,10 +62,17 @@ impl Transfer {
             output.write_all(&block).map_err(local_io)?;
         }
         drop(output);
-        self.push(&[source]).await?;
+        let upload_options = self.demo_upload_options();
+        self.push_with_options(&[source], upload_options.clone())
+            .await?;
         let ceiling = self.measure_receive_ceiling().await?;
-        self.pull(&temp.path().join("staged"), "local", ceiling)
-            .await
+        self.pull_with_options(
+            &temp.path().join("staged"),
+            "local",
+            ceiling,
+            upload_options,
+        )
+        .await
     }
 
     /// Measure two parallel receive-only probes on up to 256 MiB of the largest weight.
@@ -114,6 +124,22 @@ impl Transfer {
         destination: &Path,
         host: &str,
         network_ceiling_mbps: f64,
+    ) -> Result<TransferReport> {
+        self.pull_with_options(
+            destination,
+            host,
+            network_ceiling_mbps,
+            UploadOptions::default(),
+        )
+        .await
+    }
+
+    async fn pull_with_options(
+        &self,
+        destination: &Path,
+        host: &str,
+        network_ceiling_mbps: f64,
+        upload_options: UploadOptions,
     ) -> Result<TransferReport> {
         validate_segment(host).map_err(TransferError::input)?;
         validate_ceiling(network_ceiling_mbps).map_err(TransferError::input)?;
@@ -214,7 +240,8 @@ impl Transfer {
         };
         let report_key = self.key(&format!("transfer-reports/{host}.json"));
         eprintln!("Publishing transfer report to {report_key}");
-        self.upload_json(&report_key, &report).await?;
+        self.upload_json(&report_key, &report, upload_options)
+            .await?;
         println!(
             "Verified {} staged file(s), reused {reused_ranges} completed range(s)",
             report.files.len()
