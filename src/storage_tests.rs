@@ -1,14 +1,26 @@
-use std::{fs, sync::Arc};
+use std::{
+    fs,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+};
 
 use backblaze::transport::{
     BoxFuture, HttpTransport, RequestBody, ResponseBody, Simulator, TransportError,
 };
-use http::{Request, Response, header::USER_AGENT};
+use http::{
+    Request, Response,
+    header::{AUTHORIZATION, USER_AGENT},
+};
 
 use super::*;
 
 #[derive(Debug)]
-struct CheckedTransport(Simulator);
+struct CheckedTransport {
+    simulator: Simulator,
+    basic_authorizations: AtomicUsize,
+}
 
 fn assert_user_agent<T>(request: &Request<T>) {
     assert!(
@@ -29,7 +41,14 @@ impl HttpTransport for CheckedTransport {
         request: Request<Bytes>,
     ) -> BoxFuture<'_, std::result::Result<Response<Bytes>, TransportError>> {
         assert_user_agent(&request);
-        self.0.execute(request)
+        if request
+            .headers()
+            .get(AUTHORIZATION)
+            .is_some_and(|header| header.as_bytes().starts_with(b"Basic "))
+        {
+            self.basic_authorizations.fetch_add(1, Ordering::Relaxed);
+        }
+        self.simulator.execute(request)
     }
 
     fn execute_upload(
@@ -37,7 +56,7 @@ impl HttpTransport for CheckedTransport {
         request: Request<RequestBody>,
     ) -> BoxFuture<'_, std::result::Result<Response<Bytes>, TransportError>> {
         assert_user_agent(&request);
-        self.0.execute_upload(request)
+        self.simulator.execute_upload(request)
     }
 
     fn execute_stream(
@@ -45,13 +64,17 @@ impl HttpTransport for CheckedTransport {
         request: Request<Bytes>,
     ) -> BoxFuture<'_, std::result::Result<Response<ResponseBody>, TransportError>> {
         assert_user_agent(&request);
-        self.0.execute_stream(request)
+        self.simulator.execute_stream(request)
     }
 }
 
 async fn simulated_transfer() -> (Transfer, Arc<CheckedTransport>) {
-    let transport = Arc::new(CheckedTransport(Simulator::new()));
-    transport.0.seed("weight-demo-bucket");
+    let simulator = Simulator::with_credentials("simulator-user", "simulator-password");
+    simulator.seed("weight-demo-bucket");
+    let transport = Arc::new(CheckedTransport {
+        simulator,
+        basic_authorizations: AtomicUsize::new(0),
+    });
     let config = Config {
         key_id: "simulator-user".into(),
         key: "simulator-password".into(),
@@ -75,6 +98,7 @@ async fn simulated_transfer() -> (Transfer, Arc<CheckedTransport>) {
 #[tokio::test]
 async fn native_requests_use_the_sample_user_agent() {
     let (transfer, transport) = simulated_transfer().await;
+    assert_eq!(transport.basic_authorizations.load(Ordering::Relaxed), 1);
     let work = tempfile::tempdir().unwrap();
     let source = work.path().join("weight.bin");
     let bytes = vec![0x35; 6 * 1024 * 1024];
@@ -84,9 +108,8 @@ async fn native_requests_use_the_sample_user_agent() {
     transfer.pull(&destination, "local", 50.0).await.unwrap();
     assert!(fs::read(destination.join("weight.bin")).unwrap() == bytes);
     transfer.clean_demo().await.unwrap();
-    let calls = transport.0.calls();
+    let calls = transport.simulator.calls();
     for operation in [
-        "b2_authorize_account",
         "b2_start_large_file",
         "b2_upload_part",
         "b2_finish_large_file",
