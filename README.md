@@ -6,7 +6,7 @@ Pre-stage model weights onto a local disk with resumable parallel uploads and ra
 
 The demo transfers one generated shard both ways. It prints push and pull throughput, the pull's share of the measured receive rate, cold-start time and peak resident memory. In B2, check `weights/demo/v1/weight.bin`, `manifest.json` and `transfer-reports/local.json` under your prefix.
 
-In one 2 GiB test on macOS, the resumed pull staged new ranges at 80.77 Mbit/s, or 103.54% of its 78.01 Mbit/s B2 receive probe. The staging and verification interval was 215.69 seconds. The probe is an observed reference rate and can vary between runs.
+In one 2 GiB test on macOS, the resumed pull staged new ranges at 73.30 Mbit/s, or 80.49% of the node's 91.06 Mbit/s download capacity measured separately with `networkQuality` in download-only mode. Staging and SHA-256 verification took 237.01 seconds. The [measurement details](docs/commands.md#measurements) explain how to supply a measured rate from your own node.
 
 ## Why Backblaze B2
 
